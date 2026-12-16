@@ -1457,7 +1457,7 @@ Key bindings:
 ;;; ============================================================
 
 (defun dg--completing-read-node (prompt &optional types)
-  "Interactively select a node with PROMPT, optionally filtered by TYPES.
+  "Read a node with PROMPT and optional TYPES, returning (ID TYPE TITLE) or nil.
 TYPES can be:
   - nil: show all nodes
   - a symbol: filter to that single type
@@ -1477,7 +1477,7 @@ TYPES can be:
                                       (type-info (alist-get ntype dg-node-types))
                                       (short (or (plist-get type-info :short) "?")))
                                  (cons (format "[%s] %s" short (nth 2 row))
-                                       (nth 0 row))))
+                                       row)))
                              rows)))
     (when candidates
       (alist-get (completing-read prompt candidates nil t) candidates nil nil #'equal))))
@@ -1485,7 +1485,7 @@ TYPES can be:
 (defun dg-goto-node ()
   "Jump to a discourse graph node."
   (interactive)
-  (let ((id (dg--completing-read-node "Go to node: ")))
+  (let ((id (car (dg--completing-read-node "Go to node: "))))
     (when id
       (dg-goto-node-by-id id))))
 
@@ -2043,7 +2043,7 @@ are allowed but flagged as argumentative anomalies."
       (user-error "Not on a discourse node"))
     (let* ((link-target (dg--link-id-at-point))
            (target-id (or link-target
-                          (dg--completing-read-node "Target: "))))
+                          (car (dg--completing-read-node "Target: ")))))
       (when target-id
         (let* ((target-node (dg-get target-id))
                (target-type (and target-node (intern (plist-get target-node :type))))
@@ -2398,19 +2398,17 @@ but will be ignored until DG_TYPE is set again."
 ;;; Query Builder (Transient-based dblock creation)
 ;;; ============================================================
 
-(defvar dg--qb-node-id nil "Query builder: selected node ID.")
-(defvar dg--qb-node-type nil "Query builder: filter by node type.")
-(defvar dg--qb-direction 'both "Query builder: relation direction.")
-(defvar dg--qb-relation nil "Query builder: relation type filter.")
+(defvar-local dg--qb-node nil "Selected query node as (ID . TITLE).")
+(defvar-local dg--qb-node-type nil "Query builder: filter by node type.")
+(defvar-local dg--qb-direction 'both "Query builder: relation direction.")
+(defvar-local dg--qb-relation nil "Query builder: relation type filter.")
 
 (defun dg--qb-status-line ()
   "Generate status line for query builder."
   (format "Query Builder%s"
-          (if dg--qb-node-id
+          (if dg--qb-node
               (format " [%s]"
-                      (truncate-string-to-width
-                       (or (plist-get (dg-get dg--qb-node-id) :title) dg--qb-node-id)
-                       30 nil nil "…"))
+                      (truncate-string-to-width (cdr dg--qb-node) 30 nil nil "…"))
             "")))
 
 (defun dg--qb-set-node ()
@@ -2420,8 +2418,7 @@ but will be ignored until DG_TYPE is set again."
                     (dg--completing-read-node "Select node (C-g to cancel): ")
                   (quit nil))))
     (when choice
-      (setq dg--qb-node-id choice)))
-  (transient-setup 'dg-query-builder))
+      (setq dg--qb-node (cons (car choice) (or (nth 2 choice) (car choice)))))))
 
 (defun dg--qb-set-type ()
   "Set type filter for query builder."
@@ -2432,8 +2429,7 @@ but will be ignored until DG_TYPE is set again."
                      (cons "all" (mapcar (lambda (x) (symbol-name (car x))) dg-node-types)))
                   (quit nil))))
     (when choice
-      (setq dg--qb-node-type (unless (string= choice "all") choice))))
-  (transient-setup 'dg-query-builder))
+      (setq dg--qb-node-type (unless (string= choice "all") choice)))))
 
 (defun dg--qb-cycle-direction ()
   "Cycle through direction options."
@@ -2442,8 +2438,7 @@ but will be ignored until DG_TYPE is set again."
         (pcase dg--qb-direction
           ('both 'outgoing)
           ('outgoing 'incoming)
-          ('incoming 'both)))
-  (transient-setup 'dg-query-builder))
+          ('incoming 'both))))
 
 (defun dg--qb-set-relation ()
   "Set relation filter for query builder."
@@ -2454,23 +2449,21 @@ but will be ignored until DG_TYPE is set again."
                      (cons "all" (mapcar (lambda (x) (symbol-name (car x))) dg-relation-types)))
                   (quit nil))))
     (when choice
-      (setq dg--qb-relation (unless (string= choice "all") choice))))
-  (transient-setup 'dg-query-builder))
+      (setq dg--qb-relation (unless (string= choice "all") choice)))))
 
 (defun dg--qb-clear ()
   "Clear all query builder filters."
   (interactive)
-  (setq dg--qb-node-id nil
+  (setq dg--qb-node nil
         dg--qb-node-type nil
         dg--qb-direction 'both
-        dg--qb-relation nil)
-  (transient-setup 'dg-query-builder))
+        dg--qb-relation nil))
 
 (defun dg--qb-build-params ()
   "Build dblock parameter string from current selections."
   (string-join
    (delq nil
-         (list (when dg--qb-node-id (format ":id \"%s\"" dg--qb-node-id))
+         (list (when dg--qb-node (format ":id \"%s\"" (car dg--qb-node)))
                (when dg--qb-node-type (format ":type %s" dg--qb-node-type))
                (format ":direction %s" dg--qb-direction)
                (when dg--qb-relation (format ":relation %s" dg--qb-relation))))
@@ -2503,15 +2496,14 @@ Opens the synthesis file and positions point at the end of the heading's content
 (defun dg--qb-insert ()
   "Insert the configured dblock into synthesis file under Custom Queries."
   (interactive)
-  (dg--synthesis-goto-heading "Custom Queries")
-  (let ((params (dg--qb-build-params))
+  (let ((source (current-buffer))
+        (params (dg--qb-build-params))
         (query-name (cond
-                     (dg--qb-node-id
-                      (truncate-string-to-width
-                       (or (plist-get (dg-get dg--qb-node-id) :title) dg--qb-node-id)
-                       40 nil nil "…"))
+                     (dg--qb-node
+                      (truncate-string-to-width (cdr dg--qb-node) 40 nil nil "…"))
                      (dg--qb-node-type dg--qb-node-type)
                      (t "All nodes"))))
+    (dg--synthesis-goto-heading "Custom Queries")
     (insert (format "** Query: %s\n" query-name))
     (let ((dblock-start (point)))
       (insert (format "#+BEGIN: dg-query %s\n" params))
@@ -2520,33 +2512,29 @@ Opens the synthesis file and positions point at the end of the heading's content
       (goto-char dblock-start)
       (org-update-dblock))
     (save-buffer)
-    ;; Clear query builder state
-    (setq dg--qb-node-id nil
-          dg--qb-node-type nil
-          dg--qb-direction 'both
-          dg--qb-relation nil)
+    (with-current-buffer source (dg--qb-clear))
     (message "Query added to Custom Queries")))
 
 (transient-define-prefix dg-query-builder ()
   "Build and insert a discourse graph query dblock."
   [:description dg--qb-status-line
                 ["Filters"
-                 ("n" dg--qb-set-node
+                 ("n" dg--qb-set-node :transient t
                   :description (lambda () (format "Node: %s"
-                                                  (if dg--qb-node-id
+                                                  (if dg--qb-node
                                                       (truncate-string-to-width
-                                                       (or (plist-get (dg-get dg--qb-node-id) :title) "?")
+                                                       (cdr dg--qb-node)
                                                        20 nil nil "…")
                                                     "all"))))
-                 ("t" dg--qb-set-type
+                 ("t" dg--qb-set-type :transient t
                   :description (lambda () (format "Type: %s" (or dg--qb-node-type "all"))))
-                 ("d" dg--qb-cycle-direction
+                 ("d" dg--qb-cycle-direction :transient t
                   :description (lambda () (format "Direction: %s" dg--qb-direction)))
-                 ("r" dg--qb-set-relation
+                 ("r" dg--qb-set-relation :transient t
                   :description (lambda () (format "Relation: %s" (or dg--qb-relation "all"))))]
                 ["Actions"
                  ("RET" "Add to Synthesis" dg--qb-insert)
-                 ("c" "Clear filters" dg--qb-clear)
+                 ("c" "Clear filters" dg--qb-clear :transient t)
                  ("q" "Quit" transient-quit-one)]])
 
 ;;; ============================================================

@@ -293,7 +293,7 @@ This will:
 - Structural gaps (missing sources, unanswered objections)
 
 ### Query Relations
-`C-c d d` then `Q` — Query builder for complex queries
+Open the query builder with `C-c d d Q`. Filters stay in the current buffer until you clear them with `c` or add the query to Synthesis with `RET`.
 
 ### Dynamic Blocks
 
